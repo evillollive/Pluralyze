@@ -1,0 +1,11 @@
+{
+  "media_root": "/Volumes/MyShoot",
+  "volume_root": "/Volumes/MyShoot",
+  "day_folders": ["Day*"],
+  "cameras": {"A": "Camera A", "B": "Camera B"},
+  "audio_folders": ["Zoom"],
+  "av_offset_seconds": {"A": 0.0426, "B": 0.0426},
+  "clip_names": {"A": "Cam A", "B": "Cam B", "Z": "Zoom"},
+  "cache_dir": "~/.cache/pluralyze",
+  "output_dir": "_PLURALYZE"
+}
