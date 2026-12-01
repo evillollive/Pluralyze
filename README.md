@@ -97,4 +97,4 @@ Pluralyze is an independent open source project. It isn't affiliated with or end
 
 ## License
 
-Copyright (C) 2026 Alex Perrault. Licensed under the GNU Affero General Public License v3.0 or later. See [LICENSE](LICENSE).
+AGPL-3.0-or-later © Alex Perrault. See [LICENSE](LICENSE).
