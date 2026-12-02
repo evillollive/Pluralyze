@@ -1,13 +1,15 @@
-"""Slate check: find the loudest sharp transient (clap) in the Zoom audio near the start of each
+"""Slate check: find the loudest sharp transient (clap) in the recorder audio near the start of each
 waveform-synced camera clip, then cut a 7-frame strip of that camera around the predicted clap frame
 (middle frame = where the clap should land). Usage: slatecheck.py <cache> <outdir> [n]"""
 import sys, os, json, subprocess, numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import media
 SR=8000; FPS=30000/1001
 cache, out = sys.argv[1], sys.argv[2]; N = int(sys.argv[3]) if len(sys.argv)>3 else 8
 os.makedirs(out, exist_ok=True)
 P=json.load(open(os.path.join(cache,'placements.json')))
 Z=[r for r in P['items'] if r['kind']=='Z']
-cams=[r for r in P['items'] if r['kind'] in 'AB' and r.get('method')=='waveform']
+cams=[r for r in P['items'] if r['kind'] != 'Z' and r.get('method')=='waveform']
 rows=[]
 for r in cams:
     for z in Z:
@@ -26,8 +28,8 @@ rows.sort(key=lambda x:-x['sharp'])
 picked=rows[:N]
 for i,x in enumerate(picked):
     r=x['cam']; tc=x['t']-r['start']; f=int(round(tc*FPS))
-    lrf=r['path'][:-4]+'.LRF'; src=lrf if os.path.exists(lrf) else r['path']
-    name=f"{i+1:02d}_{r['kind']}_{os.path.basename(r['path'])[-13:-6]}_f{f}.jpg"
+    src=media.sibling(r['path'], '.LRF') or r['path']
+    name=f"{i+1:02d}_{r['kind']}_{os.path.splitext(os.path.basename(r['path']))[0][-12:]}_f{f}.jpg"
     vf=f"select='between(n\\,{f-3}\\,{f+3})',scale=320:-1,drawtext=text='%{{eif\\:n+{f-3}\\:d}}':x=5:y=5:fontsize=20:fontcolor=yellow:box=1:boxcolor=black,tile=7x1"
     subprocess.run(['ffmpeg','-v','error','-y','-i',src,'-an','-vf',vf,'-frames:v','1','-vsync','0',os.path.join(out,name)])
     print(name, 'clap at cam t=%.3f s'%tc, 'sharpness %.0f'%x['sharp'], 'zoom', os.path.basename(x['z']['path']))

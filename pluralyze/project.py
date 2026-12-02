@@ -1,18 +1,27 @@
 """Build ONE organised project XML (FCP7 xmeml) for Premiere / FilmCraft from every day's placements + labels.
 Bins:
   01 Scenes/Sc NN-X/      master clips 'Sc 33-A Tk 2 Cam A' + one synced take sequence 'Sc 33-A Tk 2 SYNC'
-  02 B-roll & Unslated/<day>/Camera A|Camera B   (camera filenames)
-  03 Day Sequences/       the 15 stacked day timelines
-  04 Source by Day/<day>/Camera A|Camera B|Camera A WAV|Camera B WAV|Zoom   (everything, raw archive)
+  02 B-roll & Unslated/<day>/<camera>   (camera filenames)
+  03 Day Sequences/       the stacked day timelines
+  04 Source by Day/<day>/<camera>|<camera> WAV|<recorder>   (everything, raw archive)
+Any number of cameras; bins and tracks follow the order set in "cameras".
 Usage: python3 project.py <out.xml>   (FC=1 for the FilmCraft variant)"""
 import sys, os, json, re, urllib.parse, collections
 from xml.sax.saxutils import escape
 FPS = 30000/1001; TB = 30; NTSC = 'TRUE'; GAP = 5.0
-from config import CFG, day_folders, cache_for
+from config import CFG, CAMS, day_folders, cache_for, source_name
+import media
 VOL = CFG['volume_root']; MNT = CFG['media_root']
 DAYS = day_folders()
 if os.environ.get('ONLY'): DAYS = os.environ['ONLY'].split(',')
-CAM = CFG['clip_names']
+CAM = dict(CFG['clip_names'])
+PROJECT_NAME = os.path.basename(MNT.rstrip('/')) or 'Pluralyze'
+def kinds_in(items):
+    """Camera ids in config order, plus any found in the cache that are no longer configured."""
+    extra = sorted({r['kind'] for r in items if r['kind'] != 'Z' and r['kind'] not in CAMS})
+    for k in extra: CAM.setdefault(k, f'Cam {k}')
+    return CAMS + extra
+def has_video(r): return r['kind'] != 'Z' and media.is_video(os.path.basename(r['path']))
 fr = lambda s: int(round(s*FPS))
 def url(p): return 'file://localhost' + urllib.parse.quote(VOL + '/' + os.path.relpath(p, MNT) if p.startswith('/') else VOL + '/' + p)
 def cache(day): return cache_for(day)
@@ -43,8 +52,8 @@ def label(r, LAB):
     if not l: return None
     return f"Sc {l['scene']} Tk {l['take']} {CAM[r['kind']]}" + (' (?)' if l.get('unsure') else '')
 def wav_of(r):
-    w = r['path'][:-4] + '.WAV'
-    return dict(r, path=w) if os.path.exists(w) and os.path.getsize(w) > 1000 else None
+    w = media.sibling(r['path'], '.WAV')
+    return dict(r, path=w) if w and os.path.getsize(w) > 1000 else None
 
 def master_clip(r, name, kind):
     """kind: 'mp4' (video+its audio), 'wav' (audio only)"""
@@ -63,7 +72,8 @@ def sequence(name, items, LAB):
     """items: dicts with kind, path, duration, tl (seconds from sequence start)."""
     for r in items: r['f0'] = fr(r['tl']); r['f1'] = r['f0'] + max(1, int(r['duration']*FPS))
     lanes = {}
-    for kind in 'ABZ':
+    cams = kinds_in(items)
+    for kind in cams + ['Z']:
         ends = []
         for r in sorted([r for r in items if r['kind']==kind], key=lambda r: r['f0']):
             for i, e in enumerate(ends):
@@ -71,11 +81,11 @@ def sequence(name, items, LAB):
             else: ends.append(r['f1']); r['lane'] = len(ends)-1
         lanes[kind] = len(ends)
     V = collections.OrderedDict(); A = collections.OrderedDict()
-    for k in ['A','B']:
+    for k in cams:
         for l in range(lanes[k]): V[(k,l)] = []
     for l in range(lanes['Z']):
         for c in range(1, max([ch(r) for r in items if r['kind']=='Z'] or [1])+1): A[('Z',l,c)] = []
-    for k in ['A','B']:
+    for k in cams:
         for l in range(lanes[k]):
             for c in range(1, max([ch(r) for r in items if r['kind']==k] or [1])+1): A[(k,l,c)] = []
     def ci(r, path, rr, video, src=None, links=()):
@@ -90,7 +100,7 @@ def sequence(name, items, LAB):
         base = CID[0]; ids = [f'ci-{base+1+j}' for j in range(1+ch(r))]
         V[(r['kind'], r['lane'])].append(ci(r, r['path'], r, True, None, ids)[1])
         w = wav_of(r) or r
-        for c in range(1, ch(r)+1): A.setdefault((r['kind'], r['lane'], c), []).append(ci(r, w['path'], w, w['path'].upper().endswith('.MP4'), c, ids)[1])
+        for c in range(1, ch(r)+1): A.setdefault((r['kind'], r['lane'], c), []).append(ci(r, w['path'], w, has_video(w), c, ids)[1])
     total = max(r['f1'] for r in items)
     vx = ''.join(f'<track>{"".join(v)}</track>' for v in V.values()) or '<track></track>'
     ax = ''.join(f'<track>{"".join(v)}</track>' for v in A.values())
@@ -111,18 +121,20 @@ for day in DAYS:
     items = [r for r in P['items'] if r.get('start') is not None and r.get('duration', 0) > 0.05]
     # 04 source by day (defines every file first)
     sub = []
-    for kind, nm in (('A','Camera A'), ('B','Camera B')):
+    for kind in kinds_in(items):
+        nm = source_name(kind)
         cl = sorted([r for r in items if r['kind']==kind], key=lambda r: os.path.basename(r['path']))
         if cl:
             sub.append(bin_(nm, [master_clip(r, label(r, LAB) or os.path.basename(r['path']), 'mp4') for r in cl]))
             wv = [w for w in (wav_of(r) for r in cl) if w]
             if wv: sub.append(bin_(nm + ' WAV', [master_clip(w, os.path.basename(w['path']), 'wav') for w in wv]))
     zl = sorted([r for r in items if r['kind']=='Z'], key=lambda r: os.path.basename(r['path']))
-    if zl: sub.append(bin_('Zoom', [master_clip(r, label(r, LAB) or os.path.basename(r['path']), 'wav') for r in zl]))
+    if zl: sub.append(bin_(CAM['Z'], [master_clip(r, label(r, LAB) or os.path.basename(r['path']), 'wav') for r in zl]))
     src_bins.append(bin_(day, sub))
     # 02 b-roll & unslated
     sub = []
-    for kind, nm in (('A','Camera A'), ('B','Camera B')):
+    for kind in kinds_in(items):
+        nm = source_name(kind)
         cl = sorted([r for r in items if r['kind']==kind and os.path.basename(r['path']) not in LAB], key=lambda r: os.path.basename(r['path']))
         stats['unslated'] += len(cl)
         if cl: sub.append(bin_(nm, [master_clip(r, os.path.basename(r['path']), 'mp4') for r in cl]))
@@ -149,21 +161,21 @@ for day in DAYS:
             if groups and r['start'] <= end + 1: groups[-1].append(r); end = max(end, r['start']+r['duration'])
             else: groups.append([r]); end = r['start']+r['duration']
         for g in groups:
-            if not any(r['kind'] in 'AB' for r in g): continue
+            if not any(r['kind'] != 'Z' for r in g): continue
             unsure = any(LAB[os.path.basename(r['path'])].get('unsure') for r in g)
             nm = f'Sc {scene} Tk {take} SYNC' + (' (?)' if unsure else ''); take_names[nm] += 1
             if take_names[nm] > 1: nm += f' #{take_names[nm]}'
             g0 = min(r['start'] for r in g); gi = [dict(r, tl=r['start']-g0) for r in g]
             scenes[scene].append(sequence(nm, gi, LAB)); stats['takes'] += 1
             for r in sorted(g, key=lambda r: r['kind']):
-                kind = 'wav' if r['kind']=='Z' else 'mp4'
+                kind = 'mp4' if has_video(r) else 'wav'
                 scenes[scene].append(master_clip(r, label(r, LAB), kind)); stats['scene_clips'] += 1
     print(day, 'done', flush=True)
 
 def skey(s):
     m = re.match(r'^(\d+)(.*)$', s); return (int(m.group(1)), m.group(2)) if m else (9999, s)
 scene_bins = [bin_(scene_bin_name(s), scenes[s]) for s in sorted(scenes, key=skey)]
-xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4"><project><name>The Well</name><children>'
+xml = (f'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4"><project><name>{escape(PROJECT_NAME)}</name><children>'
        + bin_('01 Scenes', scene_bins) + bin_('02 B-roll & Unslated', broll_bins) + bin_('04 Source by Day', src_bins)
        + bin_('03 Day Sequences', day_seqs) + '</children></project></xmeml>\n')
 done = set()
