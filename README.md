@@ -104,7 +104,7 @@ The last letter on a slate is treated as the setup letter: `23BA` becomes `Sc 23
 python3 -m unittest discover -s tests
 ```
 
-Builds synthetic shoots with known answers (DJI, Sony-style MXF with timecode, phone MOV, plain MP4, 96 kHz BWF, with and without a recorder) and checks every clip lands within one frame. Needs ffmpeg and numpy, takes under a minute.
+Builds synthetic shoots with known answers (DJI, Sony-style MXF with timecode, phone MOV, plain MP4, 96 kHz BWF, with and without a recorder) and checks every clip lands within one frame, and that the slate tools pick the right clap frame. Needs ffmpeg and numpy, takes under a minute.
 
 ## Not affiliated
 
