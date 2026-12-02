@@ -7,7 +7,7 @@ import media
 SR=8000; FPS=30000/1001
 cache, out = sys.argv[1], sys.argv[2]; os.makedirs(out, exist_ok=True)
 P=json.load(open(os.path.join(cache,'placements.json')))
-Z=[r for r in P['items'] if r['kind']=='Z']
+Z=[r for r in P['items'] if r.get('method')=='reference']   # recorder files, or the reference camera's clips
 cams=sorted([r for r in P['items'] if r['kind'] != 'Z' and r.get('start') is not None], key=lambda r: (r['start'], r['kind']))
 idx=[]
 for i,r in enumerate(cams):
