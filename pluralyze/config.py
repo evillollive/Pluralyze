@@ -8,10 +8,12 @@ DEFAULTS = {
     "media_root": ".",                     # folder that holds the day folders, on the machine running Pluralyze
     "volume_root": None,                   # same folder as the EDIT machine sees it, written into XML paths (defaults to media_root)
     "day_folders": ["*"],                  # glob patterns, relative to media_root, one entry per shoot day / card dump
-    "cameras": {"A": "Camera A", "B": "Camera B"},   # camera id -> subfolder name inside each day folder
-    "audio_folders": ["Audio"],            # recorder subfolders inside each day folder (first match wins for duplicate file names)
+    "cameras": {"A": "Camera A", "B": "Camera B"},   # camera id -> subfolder name inside each day folder; as many as you like
+    "audio_folders": ["Audio"],            # recorder subfolders inside each day folder (first match wins for duplicate file names); [] if none
     "av_offset_seconds": {},               # per camera: how far the camera's own audio lags its picture (e.g. DJI MP4: 0.0426)
-    "clip_names": {"A": "Cam A", "B": "Cam B", "Z": "Audio"},
+    "clip_names": {},                      # per camera id (and "Z" for the recorder): short name used in clip labels. Default "Cam <id>" / "Audio"
+    "clock_source": {},                    # per camera id (or "Z"): auto | filename | creation_time | timecode | bwf | file_date. Default auto
+    "reference_camera": None,              # used only when a day has no recorder files: the camera the others sync to (default: first camera)
     "cache_dir": "~/.cache/pluralyze",
     "output_dir": "_PLURALYZE",            # relative to media_root unless absolute
 }
@@ -27,9 +29,29 @@ def _load():
     cfg["cache_dir"] = os.path.abspath(os.path.expanduser(cfg["cache_dir"]))
     out = os.path.expanduser(cfg["output_dir"])
     cfg["output_dir"] = out if os.path.isabs(out) else os.path.join(cfg["media_root"], out)
+    cams = cfg["cameras"]
+    if isinstance(cams, list):                       # ["Camera A", "Camera B", ...] -> ids A, B, ...
+        cams = {chr(ord("A") + i) if i < 25 else f"C{i + 1}": sub for i, sub in enumerate(cams)}
+    cfg["cameras"] = {str(k): v for k, v in cams.items()}
+    if "Z" in cfg["cameras"]:
+        raise SystemExit('Camera id "Z" is reserved for the audio recorder. Rename that camera in "cameras".')
+    if not cfg["cameras"]:
+        raise SystemExit('No cameras set. Add at least one under "cameras".')
+    names = {k: f"Cam {k}" for k in cfg["cameras"]}; names["Z"] = "Audio"
+    names.update(cfg.get("clip_names") or {}); cfg["clip_names"] = names
+    if isinstance(cfg["audio_folders"], str): cfg["audio_folders"] = [cfg["audio_folders"]]
     return cfg
 
 CFG = _load()
+
+CAMS = list(CFG["cameras"])          # camera ids, in the order given (track order in the timelines)
+
+def source_name(kind):
+    """Human name for a camera id or the recorder: the camera's folder name, or "Recorder"."""
+    return "Recorder" if kind == "Z" else CFG["cameras"].get(kind, f"Camera {kind}")
+
+def is_camera(r):
+    return r["kind"] != "Z"
 
 def day_folders():
     """Day folders in shooting order (sorted by name), relative to media_root."""

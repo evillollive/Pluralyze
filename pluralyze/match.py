@@ -1,13 +1,16 @@
-"""Stage 2: place every camera clip on the Zoom's clock.
+"""Stage 2: place every camera clip on the reference clock.
+The reference is the audio recorder. If a day has no recorder files, it is one camera (reference_camera,
+default the first camera) and every other camera syncs to it. Any number of cameras.
 Usage: python3 match.py <cache_dir>  -> placements.json
-Steps: (1) full search of each camera clip against the Zoom audio, per recording session;
+Steps: (1) full search of each camera clip against the reference audio, per recording session;
 (2) per-camera clock offsets followed in file-number order (handles mid-day clock jumps);
 (3) local +/-3 s waveform search around each clip's predicted spot;
-(4) camera-to-camera matching for clips shot while the Zoom wasn't rolling;
+(4) camera-to-camera matching for clips shot while the recorder wasn't rolling;
 (5) fine refine at 8 kHz (GCC-PHAT, several windows) + drift check at the start and end of long takes;
 (6) Picture correction: some cameras' own audio lags their picture (DJI MP4: 42.6 ms); set per camera in av_offset_seconds."""
 import sys, os, re, json, numpy as np
-from config import CFG
+from config import CFG, CAMS
+import media
 FR = 100.0; SR = 8000
 
 def z(x):
@@ -18,8 +21,15 @@ def xcorr(a, b):
 def phat(a, b):
     n = 1 << int(np.ceil(np.log2(len(a)+len(b))))
     g = np.fft.rfft(b, n)*np.conj(np.fft.rfft(a, n)); return np.fft.irfft(g/(np.abs(g)+1e-9), n)
-def num(r):
-    m = re.search(r'_(\d{4})_D', os.path.basename(r['path'])); return int(m.group(1)) if m else 0
+def num(r): return media.file_number(r['path'])
+def order_key(clips):
+    """Sort key for one camera's clips in recording order: card folder (folders ordered by their earliest
+    clock), then clip number, then clock. Clip numbers restart on some cameras when the card changes."""
+    first = {}
+    for r in clips:
+        d = os.path.dirname(r['path']); first[d] = min(first.get(d, r['clock']), r['clock'])
+    rank = {d: i for i, d in enumerate(sorted(first, key=lambda d: (first[d], d)))}
+    return lambda r: (rank[os.path.dirname(r['path'])], num(r), r['clock'], os.path.basename(r['path']))
 def peakstats(cc, k, excl):
     m = np.ones_like(cc, bool); m[max(0,k-excl):k+excl] = False
     if not m.any(): return 0.0, 0.0
@@ -60,7 +70,7 @@ def fine_votes(r, refs, W=8.0, ML=int(0.04*SR), positions=None):
     return votes
 
 def rescue(r, zooms):
-    """Raw-audio GCC-PHAT within +/-3 s for a clock-placed clip sitting over a Zoom recording."""
+    """Raw-audio GCC-PHAT within +/-3 s for a clock-placed clip sitting over a reference recording."""
     if r['method'] != 'clock' or r['duration'] < 3: return
     for zr in zooms:
         o0 = max(r['start'], zr['start']); o1 = min(r['start']+r['duration'], zr['start']+zr['duration'])
@@ -83,9 +93,16 @@ def main(cache):
     for r in inv:
         d = np.load(r['cache']); r['_f'] = d['feat']; r['_a'] = d['audio']
     zooms = sorted([r for r in inv if r['kind']=='Z'], key=lambda r: r['clock'])
-    cams = [r for r in inv if r['kind'] in 'AB']
+    ref_kind = 'Z'
+    if not zooms:   # no recorder: sync every camera to one reference camera
+        present = [k for k in CAMS if any(r['kind']==k for r in inv)]
+        want = CFG.get('reference_camera')
+        ref_kind = want if want in present else (present[0] if present else 'Z')
+        zooms = sorted([r for r in inv if r['kind']==ref_kind], key=lambda r: r['clock'])
+    cams = [r for r in inv if r['kind'] != 'Z' and r['kind'] != ref_kind]
+    sync_cams = [k for k in CAMS if k != ref_kind]
     for r in zooms: r['start'] = r['clock']; r['method'] = 'reference'
-    # recording sessions: Zoom files closer than 1 h belong together
+    # recording sessions: reference files closer than 1 h belong together
     sessions = []
     for r in zooms:
         if sessions and r['clock'] - (sessions[-1][-1]['clock']+sessions[-1][-1]['duration']) < 3600: sessions[-1].append(r)
@@ -107,8 +124,8 @@ def main(cache):
             r['coarse'], r['conf'], r['ratio'] = best; r['offset'] = r['coarse'] - r['clock']
     # (2) piecewise offsets per camera along file-number order
     summary = {}
-    for cam in 'AB':
-        clips = sorted([r for r in cams if r['kind']==cam], key=num)
+    for cam in sync_cams:
+        clips = [r for r in cams if r['kind']==cam]; clips.sort(key=order_key(clips))
         anchors = [i for i,r in enumerate(clips) if r.get('conf',0) > 8 and r.get('ratio',0) > 1.4]
         segs = []
         for i in anchors:
@@ -120,8 +137,11 @@ def main(cache):
             prev = [sg for sg in segs if min(sg['idx']) <= i]; nxt = [sg for sg in segs if max(sg['idx']) >= i]
             cand = ([prev[-1]['offset']] if prev else []) + ([nxt[0]['offset']] if nxt else [])
             r['pred_choices'] = cand if not (len(cand)==2 and abs(cand[0]-cand[1])<3) else cand[:1]
+            # a confident match of its own also counts (record-run timecode, or a clock that is off on every clip)
+            if r.get('conf',0) > 8 and r.get('ratio',0) > 1.4 and all(abs(r['offset']-c) >= 3 for c in r['pred_choices']):
+                r['pred_choices'] = r['pred_choices'] + [r['offset']]
         summary[cam] = dict(n=len(clips), segments=[dict(offset=round(sg['offset'],2), files=[num(clips[min(sg['idx'])]), num(clips[max(sg['idx'])])], n=len(sg['idx'])) for sg in segs])
-    # (3) local search against the Zoom
+    # (3) local search against the reference
     for r in cams:
         choices = r.get('pred_choices', [])
         if not choices: r['start'] = None; r['method'] = 'unplaced'; continue
@@ -136,11 +156,11 @@ def main(cache):
         else:
             r['start'] = r['clock'] + choices[0]; r['method'] = 'clock'
             if best: r['local_conf'], r['local_ratio'] = best[1], best[2]
-    # (3b) rescue clock-placed clips over a Zoom recording
+    # (3b) rescue clock-placed clips over a reference recording
     for r in cams: rescue(r, zooms)
     # (4) camera-to-camera for clock-placed clips (anchor = other camera's waveform/camera-synced clip)
     for _ in range(2):
-        anchors = [r for r in cams if r['method'] in ('waveform', 'camera')]
+        anchors = [r for r in cams if r['method'] in ('waveform', 'camera')] + (zooms if ref_kind != 'Z' else [])
         for r in [r for r in cams if r['method'] == 'clock' and len(r['_f']) >= 300]:
             other = [a for a in anchors if a['kind'] != r['kind'] and min(a['start']+a['duration'], r['start']+r['duration']+3) - max(a['start'], r['start']-3) > 3]
             if not other: continue
@@ -151,7 +171,7 @@ def main(cache):
     # (5) fine refine + drift
     for r in cams:
         if r['method'] not in ('waveform', 'camera'): continue
-        refs = zooms if r['method'] == 'waveform' else [a for a in cams if a['kind'] != r['kind'] and a['method'] in ('waveform','camera')]
+        refs = zooms if r['method'] == 'waveform' else [a for a in cams + (zooms if ref_kind != 'Z' else []) if a['kind'] != r['kind'] and a['method'] in ('waveform','camera','reference')]
         good = [v for v in fine_votes(r, refs) if v[1] > 0.06]
         if good:
             sh = np.array([v[0] for v in good]); wt = np.array([v[1] for v in good])
@@ -168,8 +188,8 @@ def main(cache):
     # (5b) order check: within a camera folder, file numbers only go up with time. Keep the most confident
     # set of placements that respects that order (weighted longest chain); anything else is re-placed by the
     # clock offset of its nearest kept neighbour and flagged.
-    for cam in 'AB':
-        cl = sorted([r for r in cams if r['kind']==cam and r.get('start') is not None], key=num)
+    for cam in sync_cams:
+        cl = [r for r in cams if r['kind']==cam and r.get('start') is not None]; cl.sort(key=order_key(cl))
         n = len(cl)
         if not n: continue
         wt = [ (r.get('local_conf') or r.get('cam_conf') or 10) if r['method'] in ('waveform','camera') else 1.0 for r in cl ]
@@ -194,13 +214,13 @@ def main(cache):
                 if any(min(x['start']+x['duration'], r['start']+r['duration']) - max(x['start'], r['start']) > 0.5 for x in nb):
                     r['start'] = r['clock'] + (ref['start'] - ref['clock']); r['method'] = 'clock'; r.pop('rescued', None)
     # (6) picture start
-    for r in cams:
+    for r in cams + (zooms if ref_kind != 'Z' else []):
         av = float(CFG['av_offset_seconds'].get(r['kind'], 0.0))
         if r.get('start') is not None: r['start'] += av; r['av_correction'] = av
     for r in inv: r.pop('_f', None); r.pop('_a', None)
     items = cams + zooms
     for b in broken: b['method'] = 'unreadable'; b['start'] = None
-    json.dump(dict(summary=summary, sessions=len(sessions), items=items + broken), open(os.path.join(cache,'placements.json'),'w'), indent=1)
+    json.dump(dict(summary=summary, sessions=len(sessions), reference=ref_kind, items=items + broken), open(os.path.join(cache,'placements.json'),'w'), indent=1)
     import collections
     print(json.dumps(summary))
     print('sessions', len(sessions), collections.Counter((r['kind'], r.get('method')) for r in items + broken))

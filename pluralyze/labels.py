@@ -1,5 +1,5 @@
 """Turn slate readings into clip labels. Clips with no readable slate inherit the label of an
-other-camera clip they overlap on the same take; Zoom files take the label of the camera clips over them.
+other-camera clip they overlap on the same take; recorder files take the label of the camera clips over them.
 Usage: labels.py <cache> <slate_readings.csv>  -> <cache>/labels.json"""
 import sys, os, csv, json
 cache, rcsv = sys.argv[1], sys.argv[2]
@@ -17,7 +17,7 @@ def ov(a, b):
     o = min(a['start']+a['duration'], b['start']+b['duration']) - max(a['start'], b['start'])
     return o / max(0.1, min(a['duration'], b['duration']))
 labels = {}
-cams = [r for r in items if r['kind'] in 'AB']
+cams = [r for r in items if r['kind'] != 'Z']
 for r in cams:
     f = os.path.basename(r['path'])
     if f in read: labels[f] = read[f]

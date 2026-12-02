@@ -2,11 +2,13 @@
 is found) from the LRF proxy, and tile them 3x4 with index numbers for reading scene/take.
 Usage: slates.py <cache> <outdir>  -> sheet_XX.jpg + slate_index.json"""
 import sys, os, json, subprocess, numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import media
 SR=8000; FPS=30000/1001
 cache, out = sys.argv[1], sys.argv[2]; os.makedirs(out, exist_ok=True)
 P=json.load(open(os.path.join(cache,'placements.json')))
 Z=[r for r in P['items'] if r['kind']=='Z']
-cams=sorted([r for r in P['items'] if r['kind'] in 'AB' and r.get('start') is not None], key=lambda r: (r['start'], r['kind']))
+cams=sorted([r for r in P['items'] if r['kind'] != 'Z' and r.get('start') is not None], key=lambda r: (r['start'], r['kind']))
 idx=[]
 for i,r in enumerate(cams):
     t=None
@@ -20,8 +22,7 @@ for i,r in enumerate(cams):
         if fr[k] > 8*(np.median(fr)+1): t=o0+k*0.01-r['start']
         break
     grab = max(0.0, t-0.5) if t is not None else min(1.5, r['duration']/2)
-    src = r['path'][:-4]+'.LRF'
-    if not os.path.exists(src): src = r['path']
+    src = media.sibling(r['path'], '.LRF') or r['path']
     jpg=os.path.join(out, f'_f{i:04d}.jpg')
     if t is None: idx.append(dict(n=i+1, file=os.path.basename(r['path']), cam=r['kind'], clap=False, grab=0)); continue
     subprocess.run(['ffmpeg','-v','error','-y','-ss',f'{grab:.3f}','-i',src,'-frames:v','1','-vf','scale=560:-2',jpg])
